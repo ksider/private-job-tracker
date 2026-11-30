@@ -1,0 +1,32 @@
+import type { JobDatabase, JobRow } from '../db/database.js';
+import type { SecretStore } from '../ai/secret-store.js';
+
+type JobOpsJob = { id?: string; source?: string; sourceJobId?: string; jobUrl?: string; url?: string; employer?: string; title?: string; location?: string };
+const norm = (value: string | null | undefined) => (value ?? '').trim().toLocaleLowerCase().replace(/\/+$/, '');
+const jobsFromResponse = (value: unknown): JobOpsJob[] => {
+  if (Array.isArray(value)) return value as JobOpsJob[];
+  if (!value || typeof value !== 'object') return [];
+  const data = (value as { data?: unknown }).data;
+  if (Array.isArray(data)) return data as JobOpsJob[];
+  if (data && typeof data === 'object' && Array.isArray((data as { jobs?: unknown }).jobs)) return (data as { jobs: JobOpsJob[] }).jobs;
+  if (Array.isArray((value as { jobs?: unknown }).jobs)) return (value as { jobs: JobOpsJob[] }).jobs;
+  return [];
+};
+
+export class JobOpsSyncService {
+  private token: { value: string; expiresAt: number } | null = null;
+  constructor(private db: JobDatabase, private secrets: SecretStore) {}
+  private settings() { return this.db.jobOpsSettings(); }
+  private baseUrl() { return this.settings().base_url.replace(/\/$/, ''); }
+  private async login() { const settings = this.settings(); if (!settings.username || !settings.encrypted_password) throw new Error('Save JobOps username and password first.'); const response = await fetch(`${this.baseUrl()}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: settings.username, password: this.secrets.decrypt(settings.encrypted_password) }) }); if (!response.ok) throw new Error(`JobOps authorization failed (${response.status}).`); const body = await response.json() as { data?: { token?: string; expiresIn?: number } }; const token = body.data?.token; if (!token) throw new Error('JobOps login returned no token.'); this.token = { value: token, expiresAt: Date.now() + Math.max(30, Number(body.data?.expiresIn ?? 300) - 15) * 1000 }; return token; }
+  private async request(path: string, init: RequestInit = {}, retry = true): Promise<unknown> { const token = !this.token || this.token.expiresAt < Date.now() ? await this.login() : this.token.value; const response = await fetch(`${this.baseUrl()}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...init.headers } }); if (response.status === 401 && retry) { this.token = null; return this.request(path, init, false); } if (!response.ok) throw new Error(`JobOps API request failed (${response.status}).`); return response.status === 204 ? null : response.json(); }
+  async test(input?: { base_url: string; username: string; password?: string }) { if (input) { const saved = this.settings(); const password = input.password || (saved.encrypted_password ? this.secrets.decrypt(saved.encrypted_password) : ''); if (!password) throw new Error('Enter a password to test this connection.'); const url = input.base_url.replace(/\/$/, ''); const response = await fetch(`${url}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: input.username, password }) }); if (!response.ok) throw new Error(`JobOps authorization failed (${response.status}).`); return { ok: true }; } await this.login(); return { ok: true }; }
+  private matches(job: JobRow, remote: JobOpsJob) { if (remote.source === 'jobtracker' && remote.sourceJobId === job.id) return true; const url = norm(remote.jobUrl ?? remote.url); if (!url || url !== norm(job.source_url)) return false; return norm(remote.employer) === norm(job.company) && norm(remote.title) === norm(job.title) && norm(remote.location) === norm(job.location);
+  }
+  async syncJob(job: JobRow, known?: JobOpsJob[]) { const current = this.db.jobOpsSync(job.id); if (current?.excluded || current?.status === 'synced') return { synced: 0, skipped: 1 }; if (job.record_type !== 'application' || !job.source_url.trim()) return { synced: 0, skipped: 1 }; try { const remotes = known ?? jobsFromResponse(await this.request('/api/jobs')); if (remotes.some(remote => this.matches(job, remote))) { this.db.saveJobOpsSync(job.id, { status: 'synced', synced_at: new Date().toISOString(), last_error: null }); return { synced: 0, skipped: 1 }; }
+    const imported = await this.request('/api/manual-jobs/import', { method: 'POST', body: JSON.stringify({ skipTailoring: true, job: { source: 'jobtracker', sourceJobId: job.id, title: job.title ?? '', employer: job.company ?? '', jobUrl: job.source_url, location: job.location ?? '', jobDescription: job.description_text?.trim() || 'Previously registered in JobTracker.' } }) }) as { data?: { id?: string }; id?: string };
+    const id = imported.data?.id ?? imported.id; if (!id) throw new Error('JobOps import returned no job ID.'); await this.request('/api/jobs/actions', { method: 'POST', body: JSON.stringify({ action: 'skip', jobIds: [id] }) }); this.db.saveJobOpsSync(job.id, { jobops_job_id: id, status: 'synced', synced_at: new Date().toISOString(), last_error: null }); return { synced: 1, skipped: 0 };
+  } catch (error) { this.db.saveJobOpsSync(job.id, { status: 'error', last_error: error instanceof Error ? error.message : 'JobOps sync failed.' }); throw error; } }
+  async syncNow(jobIds?: string[]) { const settings = this.settings(); if (!settings.enabled) throw new Error('Enable JobOps integration first.'); const candidates = jobIds ? jobIds.map(id => this.db.get(id)).filter((job): job is JobRow => Boolean(job)) : this.db.jobOpsCandidates(); let synced = 0; let skipped = 0; try { const remote = jobsFromResponse(await this.request('/api/jobs')); for (const job of candidates) { try { const result = await this.syncJob(job, remote); synced += result.synced; skipped += result.skipped; } catch { /* status is persisted per job; continue partial sync */ } } this.db.updateJobOpsSyncStatus({ status: 'ok', synced, skipped }); return { synced, skipped }; } catch (error) { this.db.updateJobOpsSyncStatus({ status: 'error', error: error instanceof Error ? error.message : 'JobOps sync failed.', synced, skipped }); throw error; } }
+  async syncAfterSent(jobId: string) { const settings = this.settings(); const job = this.db.get(jobId); if (!settings.enabled || !settings.auto_sync || !job || job.record_type !== 'application' || !job.source_url.trim() || this.db.jobOpsSync(jobId)?.excluded) return; await this.syncJob(job); }
+}

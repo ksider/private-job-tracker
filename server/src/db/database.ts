@@ -37,6 +37,8 @@ export type OutreachEmailCandidate = { record_id: string; match_status: 'exact' 
 export type OutreachParticipantRow = { record_id: string; email: string; name: string | null; first_seen_at: string; last_seen_at: string };
 export type OutreachConversationMessage = Pick<EmailRecordRow, 'id' | 'received_at' | 'body_text' | 'subject' | 'sender_name' | 'sender_email' | 'direction' | 'original_url'> & { thread_id: string; ai_summary: string | null; ai_model: string | null; ai_completed_at: string | null };
 export type BackupSettingsRow = { webhook_url: string; encrypted_webhook_secret: string; automatic_enabled: number; interval_hours: number; last_sync_at: string | null; last_sync_status: string | null; last_error: string | null; updated_at: string };
+export type JobOpsSettingsRow = { enabled: number; base_url: string; username: string; encrypted_password: string; auto_sync: number; last_sync_at: string | null; last_sync_status: string | null; last_error: string | null; synced_count: number; skipped_count: number; updated_at: string };
+export type JobOpsSyncRow = { job_id: string; jobops_job_id: string | null; status: 'pending' | 'synced' | 'excluded' | 'error'; excluded: number; last_error: string | null; synced_at: string | null; updated_at: string };
 export type DisplaySettingsRow = { inactive_after_days: number; updated_at: string };
 export type ParserSourceMode = 'preset' | 'ai_manual' | 'ai_auto';
 export type ParserSourceSettingsRow = { source: string; mode: ParserSourceMode; updated_at: string };
@@ -274,6 +276,13 @@ export class JobDatabase {
       INSERT OR IGNORE INTO display_settings (id, inactive_after_days, updated_at) VALUES (1, 15, '');
       CREATE TABLE IF NOT EXISTS parser_source_settings (
         source TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'preset', updated_at TEXT NOT NULL DEFAULT '');`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS jobops_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 0, base_url TEXT NOT NULL DEFAULT 'http://localhost:3001', username TEXT NOT NULL DEFAULT '', encrypted_password TEXT NOT NULL DEFAULT '', auto_sync INTEGER NOT NULL DEFAULT 0,
+      last_sync_at TEXT, last_sync_status TEXT, last_error TEXT, synced_count INTEGER NOT NULL DEFAULT 0, skipped_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '');
+      INSERT OR IGNORE INTO jobops_settings (id, updated_at) VALUES (1, '');
+      CREATE TABLE IF NOT EXISTS jobops_sync (
+        job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, jobops_job_id TEXT, status TEXT NOT NULL DEFAULT 'pending', excluded INTEGER NOT NULL DEFAULT 0, last_error TEXT, synced_at TEXT, updated_at TEXT NOT NULL DEFAULT '');
+      CREATE INDEX IF NOT EXISTS jobops_sync_status ON jobops_sync(status, excluded);`);
     const insertParserSourceSetting = this.db.prepare("INSERT OR IGNORE INTO parser_source_settings (source, mode, updated_at) VALUES (?, 'preset', '')");
     for (const source of ParserSourcePresets) insertParserSourceSetting.run(source);
     const imapColumns = this.db.prepare('PRAGMA table_info(imap_settings)').all() as Array<{ name: string }>;
@@ -1235,6 +1244,12 @@ export class JobDatabase {
     }); transaction(); return this.email(id);
   }
   backupSettings() { return this.db.prepare('SELECT * FROM backup_settings WHERE id=1').get() as BackupSettingsRow; }
+  jobOpsSettings() { return this.db.prepare('SELECT * FROM jobops_settings WHERE id=1').get() as JobOpsSettingsRow; }
+  saveJobOpsSettings(input: Partial<Pick<JobOpsSettingsRow, 'enabled' | 'base_url' | 'username' | 'encrypted_password' | 'auto_sync'>>) { const old = this.jobOpsSettings(); this.db.prepare('UPDATE jobops_settings SET enabled=?,base_url=?,username=?,encrypted_password=?,auto_sync=?,updated_at=? WHERE id=1').run(input.enabled ?? old.enabled, input.base_url ?? old.base_url, input.username ?? old.username, input.encrypted_password ?? old.encrypted_password, input.auto_sync ?? old.auto_sync, new Date().toISOString()); return this.jobOpsSettings(); }
+  updateJobOpsSyncStatus(input: { status: string; error?: string | null; synced?: number; skipped?: number }) { this.db.prepare('UPDATE jobops_settings SET last_sync_at=?,last_sync_status=?,last_error=?,synced_count=?,skipped_count=? WHERE id=1').run(new Date().toISOString(), input.status, input.error?.slice(0, 500) ?? null, input.synced ?? 0, input.skipped ?? 0); return this.jobOpsSettings(); }
+  jobOpsSync(jobId: string) { return this.db.prepare('SELECT * FROM jobops_sync WHERE job_id=?').get(jobId) as JobOpsSyncRow | undefined; }
+  saveJobOpsSync(jobId: string, input: Partial<Omit<JobOpsSyncRow, 'job_id'>>) { const old = this.jobOpsSync(jobId); const now = new Date().toISOString(); this.db.prepare(`INSERT INTO jobops_sync (job_id,jobops_job_id,status,excluded,last_error,synced_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET jobops_job_id=excluded.jobops_job_id,status=excluded.status,excluded=excluded.excluded,last_error=excluded.last_error,synced_at=excluded.synced_at,updated_at=excluded.updated_at`).run(jobId, input.jobops_job_id ?? old?.jobops_job_id ?? null, input.status ?? old?.status ?? 'pending', input.excluded ?? old?.excluded ?? 0, input.last_error ?? old?.last_error ?? null, input.synced_at ?? old?.synced_at ?? null, now); return this.jobOpsSync(jobId)!; }
+  jobOpsCandidates() { return this.db.prepare(`SELECT jobs.* FROM jobs LEFT JOIN jobops_sync ON jobops_sync.job_id=jobs.id WHERE jobs.record_type='application' AND jobs.status IN ('sent','interview','result') AND TRIM(jobs.source_url)<>'' AND COALESCE(jobops_sync.excluded,0)=0 AND COALESCE(jobops_sync.status,'pending')<>'synced' ORDER BY jobs.created_at`).all() as JobRow[]; }
   displaySettings() { return this.db.prepare('SELECT inactive_after_days, updated_at FROM display_settings WHERE id=1').get() as DisplaySettingsRow; }
   saveDisplaySettings(input: Pick<DisplaySettingsRow, 'inactive_after_days'>) { this.db.prepare('UPDATE display_settings SET inactive_after_days=?, updated_at=? WHERE id=1').run(input.inactive_after_days, new Date().toISOString()); return this.displaySettings(); }
   parserSourceSettings() { return this.db.prepare('SELECT source, mode, updated_at FROM parser_source_settings ORDER BY source').all() as ParserSourceSettingsRow[]; }
