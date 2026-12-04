@@ -414,6 +414,10 @@ export function buildApp(config: AppConfig) {
     try { const linked = db.confirmOutreachEmailLink(checked.data.record_id, emailId); queueOutreachSummary(checked.data.record_id, emailId); return linked; }
     catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message : 'Could not link this email to Cold Outreach.' }); }
   });
+  app.delete('/api/email/review/:id/outreach-link', async (request, reply) => {
+    try { return db.unlinkEmailFromOutreach((request.params as { id: string }).id); }
+    catch (error) { return reply.code(error instanceof Error && error.message === 'Email thread not found.' ? 404 : 409).send({ error: error instanceof Error ? error.message : 'Could not unlink this email from Cold Outreach.' }); }
+  });
   app.post('/api/email/review/:id/outreach-create', async (request, reply) => {
     const emailId = (request.params as { id: string }).id; if (!db.email(emailId)) return reply.code(404).send({ error: 'Email review item not found' });
     try { const result = db.createOrLinkOutreachForEmail(emailId, db.imapSettings().username); if (!result) return reply.code(409).send({ error: 'This email is already linked to Cold Outreach.' }); queueOutreachSummary(result.record.id, emailId); return result; }

@@ -177,6 +177,22 @@ describe('cold outreach data model', () => {
     db.db.close();
   });
 
+  it('moves the whole linked thread out of review and can return it there', () => {
+    const db = new JobDatabase(':memory:'); const now = '2026-10-22T12:00:00.000Z';
+    const outreach = db.createOutreachRecord({ contact_email: 'contact@example.test', occurred_at: now });
+    const base = { body_text: 'Thread message', body_hash: 'thread-base', category: 'rejection', classification_json: '{}', proposed_job_id: null, match_status: 'no_match' as const, review_status: 'pending_review' as const, unresolved_reason: null, initial_import: 0 };
+    const first = db.saveEmail({ ...base, uid_validity: 'Inbox', imap_uid: 1, received_at: now, rfc_message_id: '<thread-first@example.test>', sender_email: 'contact@example.test' });
+    const second = db.saveEmail({ ...base, body_hash: 'thread-second', uid_validity: 'Inbox', imap_uid: 2, received_at: '2026-10-22T01:00:00.000Z', rfc_message_id: '<thread-second@example.test>', in_reply_to: '<thread-first@example.test>', sender_email: 'contact@example.test' });
+    db.confirmOutreachEmailLink(outreach.id, first.id);
+    expect(db.email(first.id)).toMatchObject({ review_status: 'ignored', unresolved_reason: 'outreach_linked' });
+    expect(db.email(second.id)).toMatchObject({ review_status: 'ignored', unresolved_reason: 'outreach_linked' });
+    db.unlinkEmailFromOutreach(second.id);
+    expect(db.email(first.id)).toMatchObject({ review_status: 'pending_review', unresolved_reason: 'outreach_unlinked' });
+    expect(db.email(second.id)).toMatchObject({ review_status: 'pending_review', unresolved_reason: 'outreach_unlinked' });
+    expect(db.threadsForOutreach(outreach.id)).toEqual([]);
+    db.db.close();
+  });
+
   it('migrates pre-feature records additively and backfills email provenance', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'job-tracker-outreach-migration-')); const databasePath = path.join(directory, 'jobs.sqlite');
     try {

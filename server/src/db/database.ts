@@ -336,6 +336,8 @@ export class JobDatabase {
       JOIN email_records ON email_records.id=email_thread_messages.email_id`).all() as Array<{ record_id: string; email_id: string }>;
     const backfillParticipants = this.db.transaction(() => { for (const item of linkedEmails) this.recordEmailParticipants(item.record_id, item.email_id); });
     backfillParticipants();
+    this.db.prepare(`UPDATE email_records SET review_status='ignored', review_action=NULL, unresolved_reason='outreach_linked', updated_at=?
+      WHERE review_status='pending_review' AND id IN (SELECT email_thread_messages.email_id FROM email_thread_messages JOIN outreach_conversation_threads ON outreach_conversation_threads.thread_id=email_thread_messages.thread_id)`).run(new Date().toISOString());
     this.db.exec("UPDATE jobs SET status='archived', archive_reason=CASE WHEN EXISTS (SELECT 1 FROM email_effects WHERE email_effects.job_id=jobs.id AND email_effects.automatic=1) THEN 'email_exact' ELSE 'email_review' END, archive_seen_at=updated_at WHERE status='result' AND result_outcome='rejected' AND EXISTS (SELECT 1 FROM email_effects WHERE email_effects.job_id=jobs.id)");
   }
   import(parsed: ParsedJob, raw: { html: string; text: string | null; collectorVersion: string; capturedAt: string; pageTitle?: string }) {
@@ -1018,9 +1020,24 @@ export class JobDatabase {
     return this.linkThreadToOutreach(recordId, threadId, linkMethod);
   }
   confirmOutreachEmailLink(recordId: string, emailId: string) {
+    const threadId = this.threadForEmail(emailId)?.id ?? this.resolveEmailThread(emailId);
+    const threadEmailIds = this.db.prepare('SELECT email_id FROM email_thread_messages WHERE thread_id=?').all(threadId) as Array<{ email_id: string }>;
+    for (const item of threadEmailIds) if (this.email(item.email_id)?.review_status === 'applied') this.revertEmailEffect(item.email_id);
     const conversation = this.linkEmailToOutreach(recordId, emailId, 'manual');
-    this.db.prepare("UPDATE email_records SET review_status='ignored', unresolved_reason='outreach_linked', updated_at=? WHERE id=?").run(new Date().toISOString(), emailId);
+    const now = new Date().toISOString();
+    this.db.prepare(`UPDATE email_records SET review_status='ignored', review_action=NULL, unresolved_reason='outreach_linked', updated_at=?
+      WHERE id IN (SELECT email_id FROM email_thread_messages WHERE thread_id=?)`).run(now, threadId);
     return { conversation, email: this.email(emailId) };
+  }
+  unlinkEmailFromOutreach(emailId: string) {
+    const threadId = this.threadForEmail(emailId)?.id; if (!threadId) throw new Error('Email thread not found.');
+    const link = this.conversationForThread(threadId); if (!link) throw new Error('Email is not linked to Cold Outreach.');
+    const now = new Date().toISOString();
+    const transaction = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM outreach_conversation_threads WHERE thread_id=?').run(threadId);
+      this.db.prepare(`UPDATE email_records SET review_status='pending_review', unresolved_reason='outreach_unlinked', updated_at=?
+        WHERE review_status='ignored' AND unresolved_reason='outreach_linked' AND id IN (SELECT email_id FROM email_thread_messages WHERE thread_id=?)`).run(now, threadId);
+    }); transaction(); return { record_id: link.record_id, thread_id: threadId, email: this.email(emailId) };
   }
   createOutreachRecordsFromMailbox(mailbox: string, accountEmail: string) {
     const emails = this.db.prepare(`SELECT DISTINCT email_records.id FROM email_records
