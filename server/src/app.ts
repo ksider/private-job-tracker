@@ -107,7 +107,7 @@ export function buildApp(config: AppConfig) {
     const currentProcesses = [...currentStageGroups.entries()].map(([stage, applicationIds]) => ({ stage, label: currentStageLabels[stage] ?? 'Активный процесс', count: applicationIds.length, application_ids: applicationIds })).sort((left, right) => { const leftOrder = currentStageOrder.indexOf(left.stage); const rightOrder = currentStageOrder.indexOf(right.stage); return (leftOrder < 0 ? 99 : leftOrder) - (rightOrder < 0 ? 99 : rightOrder); });
     return { from: from ?? null, to: to ?? null, dimension, detail, country_mode: countryMode, applications: dataset.applications, counted_applications: dataset.countedApplications, tag_counting_note: dimension === 'tag', current_processes: { total: currentProcesses.reduce((sum, stage) => sum + stage.count, 0), stages: currentProcesses }, reconciliation: dataset.reconciliation, filters: { sources: [...new Set(allRows.map(row => row.source || 'Не указан'))].sort(), countries: sankeyCountryCatalog(allRows), languages: [...languageSet].sort(), matches: ['strong', 'potential', 'weak', 'insufficient_data', 'not_analyzed'], tags: [...tagMap.entries()].map(([id, tag]) => ({ id, ...tag })).sort((left, right) => left.name.localeCompare(right.name, 'ru')) }, nodes: dataset.nodes, links: dataset.links, matrix: dataset.matrix };
   };
-  const runImportAutomation = async (jobId: string) => {
+  const runImportAutomation = async (jobId: string, options: { sourceAutoOnly?: boolean } = {}) => {
     const existingJob = db.get(jobId); if (!existingJob) return; let job = existingJob;
     const runScenario = async (scenario: string, action: () => Promise<void>) => {
       try { await action(); }
@@ -117,7 +117,8 @@ export function buildApp(config: AppConfig) {
       const sourceMode = db.parserSourceSetting(job.source)?.mode;
       const automaticSourceAi = sourceMode === 'ai_auto';
       const automaticGenericAi = job.source === 'generic' && Boolean(db.functionRoute('generic_parse')?.automatic_enabled) && sourceMode !== 'ai_manual';
-      if (automaticSourceAi || automaticGenericAi) {
+      const missingSourceFields = !job.title || !job.company || !job.location || !job.workplace_type || !job.employment_type;
+      if ((automaticSourceAi && missingSourceFields) || automaticGenericAi) {
         const snapshot = db.latestSnapshot(job.id);
         if ((snapshot?.raw_text ?? job.description_text ?? '').trim()) {
           const fields = (await aiRouter.run('generic_parse', 'generic_parse', ({ provider, connection }) => parseGenericJob({ provider, connection, snapshotText: snapshot?.raw_text ?? job.description_text ?? '' }))).value;
@@ -126,6 +127,10 @@ export function buildApp(config: AppConfig) {
         }
       }
     });
+    // Re-saving an existing ATS snapshot must not repeat unrelated automatic
+    // scenarios (tags, location, matching). It may only fill still-empty card
+    // fields through the source-specific AI mode.
+    if (options.sourceAutoOnly) return;
     await runScenario('tags', async () => {
       if (db.functionRoute('tags')?.automatic_enabled && job.description_text?.trim()) {
         const availableTags = db.listTags();
@@ -191,6 +196,7 @@ export function buildApp(config: AppConfig) {
     const probe = { ...snapshot, source: genericSelection ? 'generic' : snapshot.source, snapshot: { ...snapshot.snapshot, html: sanitized, text: snapshotText } }; const parser = registry.find(probe, { forceGeneric: genericSelection }); const easyApplyMarker = parser.source === 'linkedin' && (snapshot.metadata.easy_apply === true || hasLinkedInEasyApplySignal(snapshot.snapshot.html)) ? '<span data-snapshot-section="easy-apply">Easy Apply</span>' : ''; const clean = { ...probe, snapshot: { ...probe.snapshot, html: `${sanitized}${easyApplyMarker}` } }; const parsed = parser.parse(clean); const result = db.import(parsed, { html: clean.snapshot.html, text: snapshotText, collectorVersion: snapshot.metadata.collector_version, capturedAt: snapshot.captured_at, pageTitle: snapshot.page_title });
     if (parsed.source === 'linkedin' && parsed.easyApply) assignEasyApplyTag(result.jobId);
     if (result.action === 'created') void runImportAutomation(result.jobId);
+    else if (db.parserSourceSetting(parsed.source)?.mode === 'ai_auto') void runImportAutomation(result.jobId, { sourceAutoOnly: true });
     return { success: true, job_id: result.jobId, action: result.action, parser: parser.source, warnings: parsed.warnings };
   });
   app.get('/api/jobs', async request => {
