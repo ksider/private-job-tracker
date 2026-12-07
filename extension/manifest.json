@@ -3,7 +3,7 @@
   "name": "Job Bookmark",
   "version": "1.0.0",
   "description": "Manually save a page to your personal bookmark server.",
-  "permissions": ["activeTab", "scripting", "storage"],
+  "permissions": ["activeTab", "clipboardRead", "scripting", "storage"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "icons": {
     "16": "dist/icons/icon-16.png",
