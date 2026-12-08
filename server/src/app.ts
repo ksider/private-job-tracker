@@ -407,7 +407,7 @@ export function buildApp(config: AppConfig) {
   };
   app.get('/api/email/review', async () => db.reviewEmails().map(email => emailReviewView(email)!));
   app.get('/api/outreach/options', async () => db.outreachOptions());
-  app.get('/api/email/log', async (request) => { const query = request.query as { limit?: string; offset?: string }; return db.emailLog(Number(query.limit), Number(query.offset)); });
+  app.get('/api/email/log', async (request) => { const query = request.query as { limit?: string; offset?: string; scope?: string }; return db.emailLog(Number(query.limit), Number(query.offset), query.scope === 'outreach' ? 'outreach' : undefined); });
   app.get('/api/email/duplicates', async () => db.exactEmailDuplicates());
   app.get('/api/email/log/for-job/:jobId', async (request) => ({ item: db.emailLogForJob((request.params as { jobId: string }).jobId) ?? null }));
   app.get('/api/archive/notifications', async () => ({ count: db.archiveNotificationCount() }));

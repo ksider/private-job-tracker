@@ -12,6 +12,27 @@ const applicationFixture = (db: JobDatabase, suffix = 'application') => db.impor
 }, { html: '<main>Role</main>', text: 'Role', collectorVersion: 'test', capturedAt: '2026-10-20T12:00:00.000Z' });
 
 describe('cold outreach data model', () => {
+  it('loads outreach before pagination and identifies linked company threads', () => {
+    const db = new JobDatabase(':memory:');
+    try {
+      db.saveImapSettings({ outreach_mailbox: 'Cold Outreach' });
+      const company = db.createOutreachRecord({ company: 'Example', contact_email: 'person@example.test', occurred_at: '2026-10-20T12:00:00.000Z' });
+      const base = { body_text: 'Identical body', body_hash: 'identical-body', category: null, classification_json: null, proposed_job_id: null, match_status: null, review_status: 'ignored' as const, unresolved_reason: null, initial_import: 0 };
+      const first = db.saveEmail({ ...base, uid_validity: 'Cold Outreach\u001f7', imap_uid: 1, received_at: '2026-10-20T12:00:00Z', rfc_message_id: '<first@example.test>' });
+      const second = db.saveEmail({ ...base, uid_validity: 'Cold Outreach\u001f7', imap_uid: 2, received_at: '2026-10-21T12:00:00Z', rfc_message_id: '<second@example.test>', in_reply_to: '<first@example.test>' });
+      db.confirmOutreachEmailLink(company.id, first.id);
+      for (let i = 0; i < 55; i++) db.saveEmail({ ...base, body_hash: `inbox-${i}`, uid_validity: 'INBOX\u001f8', imap_uid: i + 1, received_at: '2026-12-01T12:00:00Z', rfc_message_id: `<inbox-${i}@example.test>` });
+      expect(db.emailLog(50, 0).items.every(item => !item.is_outreach_mailbox)).toBe(true);
+      const page = db.emailLog(1, 0, 'outreach');
+      expect(page.total).toBe(2);
+      expect(page.counts.outreach).toBe(2);
+      expect(page.items).toMatchObject([{ id: second.id, outreach_record_id: company.id, outreach_company: 'Example', is_outreach_mailbox: true }]);
+      const older = db.emailLog(1, 1, 'outreach');
+      expect(older.items).toMatchObject([{ id: first.id, outreach_record_id: company.id, thread_id: page.items[0].thread_id }]);
+      expect(db.emailLog(100, 0, 'outreach').items).toHaveLength(2);
+    } finally { db.db.close(); }
+  });
+
   it('serves mixed boards through one API while keeping vacancy fields and AI Match unavailable for Outreach', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'job-tracker-outreach-api-')); const databasePath = path.join(directory, 'jobs.sqlite');
     try {
