@@ -119,7 +119,7 @@ const STAGES: Record<string, { label: string; color: string; depth: number }> = 
 const EVENT_STAGE: Partial<Record<JobEventType, keyof typeof STAGES>> = { hr_screening: 'stage:hr', interview: 'stage:technical', final_interview: 'stage:final' };
 const PROGRESSION_EVENTS = new Set<JobEventType>(['hr_screening', 'interview', 'final_interview', 'follow_up']);
 const OUTCOMES: Record<string, { label: string; color: string }> = {
-  offer: { label: 'Оффер', color: '#059669' }, rejected: { label: 'Отказ', color: '#dc2626' },
+  offer: { label: 'Оффер', color: '#059669' }, rejected: { label: 'Отказ', color: '#dc2626' }, rejected_after_interview: { label: 'Отказ после интервью', color: '#b91c1c' },
   withdrawn: { label: 'Отозвана', color: '#64748b' }, other: { label: 'Другой результат', color: '#475569' },
 };
 const eventMillis = (event: SankeyEvent) => {
@@ -151,7 +151,7 @@ export function applicationStagePath(row: SankeyApplication, detail: SankeyDetai
   const recordedStages = [...uniqueStages].sort((left, right) => STAGES[left].depth - STAGES[right].depth);
   const stages = detail === 'compact' && recordedStages.length > 1 ? [recordedStages.at(-1)!] : recordedStages;
   const path = ['stage:sent', ...stages];
-  if (terminalType) path.push(`outcome:${terminalType}`);
+  if (terminalType) path.push(`outcome:${terminalType === 'rejected' && recordedStages.length ? 'rejected_after_interview' : terminalType}`);
   else path.push(reachedHrPlus ? 'state:active' : 'state:waiting');
   const distinctEventSequence = recordedEventSequence.filter((stage, index) => index === 0 || stage !== recordedEventSequence[index - 1]);
   const sequenceAdjusted = distinctEventSequence.some((stage, index) => stage !== recordedStages[index]) || distinctEventSequence.length !== recordedStages.length;

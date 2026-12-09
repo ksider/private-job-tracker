@@ -59,9 +59,9 @@ describe('Sankey normalization and event paths', () => {
       { type: 'rejection_received', occurred_at: '2026-10-05T10:00:00.000Z', created_at: '2026-10-05T10:00:00.000Z' },
       { type: 'final_interview', occurred_at: '2026-10-06T10:00:00.000Z', created_at: '2026-10-06T10:00:00.000Z' },
     ] });
-    expect(applicationStagePath(row, 'detailed').path).toEqual(['stage:sent', 'stage:hr', 'stage:technical', 'outcome:rejected']);
+    expect(applicationStagePath(row, 'detailed').path).toEqual(['stage:sent', 'stage:hr', 'stage:technical', 'outcome:rejected_after_interview']);
     const dataset = buildSankeyDataset([row], options());
-    expect(dataset.links).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'stage:technical', target: 'outcome:rejected', value: 1 })]));
+    expect(dataset.links).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'stage:technical', target: 'outcome:rejected_after_interview', value: 1 })]));
     expect(dataset.nodes).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'stage:final' })]));
   });
 
