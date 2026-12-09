@@ -32,6 +32,23 @@ describe('snapshot import', () => {
     expect((await patch({ manual_archive_reason: 'invalid' })).statusCode).toBe(400);
     expect((await patch({ status: 'saved' })).json().manual_archive_reason).toBeNull();
   });
+  it('excludes a manually archived unsent vacancy from every application statistic', async () => {
+    const app = make();
+    const created = await app.inject({ method: 'POST', url: '/api/snapshots/import', headers: { authorization: 'Bearer token' }, payload: snapshot });
+    const id = created.json().job_id;
+    const archived = await app.inject({ method: 'PATCH', url: `/api/jobs/${id}`, payload: { status: 'archived', manual_archive_reason: 'rejection' } });
+    expect(archived.statusCode).toBe(200);
+    const [applications, effectiveness, sankey, cohorts] = await Promise.all([
+      app.inject({ method: 'GET', url: '/api/stats/applications' }),
+      app.inject({ method: 'GET', url: '/api/stats/effectiveness' }),
+      app.inject({ method: 'GET', url: '/api/stats/sankey' }),
+      app.inject({ method: 'GET', url: '/api/stats/cohorts' })
+    ]);
+    expect(applications.json()).toMatchObject({ total: 0, jobs_total: 0, jobs_archived: 0 });
+    expect(effectiveness.json()).toMatchObject({ applications: 0, rejected: 0 });
+    expect(sankey.json()).toMatchObject({ applications: 0, counted_applications: 0 });
+    expect(cohorts.json().metrics.every((metric: { eligibleApplications: number }) => metric.eligibleApplications === 0)).toBe(true);
+  });
 
   it('serves the client statistics route', async () => { const app = make(); const response = await app.inject({ method: 'GET', url: '/stats' }); expect(response.statusCode).toBe(200); expect(response.headers['content-type']).toContain('text/html'); });
   it('persists the configurable inactive-card threshold', async () => { const app = make(); const initial = await app.inject({ method: 'GET', url: '/api/settings/display' }); expect(initial.json()).toMatchObject({ inactive_after_days: 15 }); const saved = await app.inject({ method: 'PUT', url: '/api/settings/display', payload: { inactive_after_days: 21 } }); expect(saved.statusCode).toBe(200); expect(saved.json()).toMatchObject({ inactive_after_days: 21 }); const invalid = await app.inject({ method: 'PUT', url: '/api/settings/display', payload: { inactive_after_days: 0 } }); expect(invalid.statusCode).toBe(400); });

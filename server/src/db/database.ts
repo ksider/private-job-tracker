@@ -493,8 +493,9 @@ export class JobDatabase {
     UNION ALL
     SELECT jobs.id, jobs.created_at FROM jobs
     WHERE jobs.record_type='application' AND NOT EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type='applied')
-      AND (jobs.status IN ('sent','interview','result') OR jobs.result_outcome IS NOT NULL
-        OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('hr_screening','interview','final_interview','follow_up','rejection_received')))
+      AND (jobs.status IN ('sent','interview','result')
+        OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('applied','hr_screening','interview','final_interview','follow_up','rejection_received'))
+        OR jobs.archive_reason IN ('email_exact','email_review'))
   ) SELECT job_id, applied_at FROM applications ORDER BY applied_at`).all() as Array<{ job_id: string; applied_at: string }>; }
   firstApplicationDay(timeZone = 'UTC') { const first = this.applicationDates()[0]; return first ? dayInTimeZone(first.applied_at, timeZone) : null; }
   applicationStats(from?: string, to?: string, timeZone = 'UTC') {
@@ -515,8 +516,9 @@ export class JobDatabase {
       SELECT jobs.id, jobs.created_at
       FROM jobs
       WHERE jobs.record_type='application' AND NOT EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type='applied')
-        AND (jobs.status IN ('sent','interview','result') OR jobs.result_outcome IS NOT NULL
-          OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('hr_screening','interview','final_interview','follow_up','rejection_received')))
+        AND (jobs.status IN ('sent','interview','result')
+          OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('applied','hr_screening','interview','final_interview','follow_up','rejection_received'))
+          OR jobs.archive_reason IN ('email_exact','email_review'))
     ), response_candidates AS (
       SELECT applications.job_id, MIN(job_events.occurred_at) AS response_at
       FROM applications JOIN job_events ON job_events.job_id=applications.job_id
@@ -560,8 +562,9 @@ export class JobDatabase {
       UNION ALL
       SELECT jobs.id, COALESCE((SELECT MIN(occurred_at) FROM job_events WHERE job_id=jobs.id AND type IN ('hr_screening', 'interview', 'final_interview', 'follow_up')), jobs.created_at)
       FROM jobs
-      WHERE jobs.record_type='application' AND (jobs.status IN ('sent', 'interview', 'result') OR jobs.result_outcome IS NOT NULL
-        OR (jobs.status='archived' AND EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('hr_screening', 'interview', 'final_interview', 'follow_up'))))
+      WHERE jobs.record_type='application' AND (jobs.status IN ('sent', 'interview', 'result')
+        OR jobs.archive_reason IN ('email_exact','email_review')
+        OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('applied','hr_screening', 'interview', 'final_interview', 'follow_up', 'rejection_received')))
         AND NOT EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type='applied')
     ) SELECT jobs.id, jobs.source, jobs.geo_country_code, jobs.geo_country, jobs.geo_city, jobs.location, jobs.posting_language_code, (SELECT classification FROM job_match_analyses WHERE job_id=jobs.id AND status='completed' ORDER BY completed_at DESC LIMIT 1) AS ai_classification, CASE WHEN jobs.result_outcome IS NOT NULL THEN jobs.result_outcome WHEN jobs.status='archived' AND jobs.archive_reason IN ('email_exact','email_review') THEN 'rejected' ELSE NULL END AS result_outcome, applications.applied_at
       FROM jobs JOIN applications ON applications.job_id=jobs.id ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`).all(...values) as Array<Omit<ApplicationSankeyRow, 'tags' | 'events'>>;
@@ -584,8 +587,9 @@ export class JobDatabase {
       SELECT jobs.id, jobs.created_at AS applied_at, 'created_at' AS application_date_source
       FROM jobs
       WHERE jobs.record_type='application' AND NOT EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type='applied')
-        AND (jobs.status IN ('sent','interview','result') OR jobs.result_outcome IS NOT NULL
-          OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('hr_screening','interview','final_interview','follow_up','rejection_received')))
+        AND (jobs.status IN ('sent','interview','result')
+          OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('applied','hr_screening','interview','final_interview','follow_up','rejection_received'))
+          OR jobs.archive_reason IN ('email_exact','email_review'))
     ) SELECT jobs.id, applications.applied_at, applications.application_date_source,
       (SELECT MIN(occurred_at) FROM job_events WHERE job_id=jobs.id AND type IN ('rejection_received','hr_screening','interview','final_interview','follow_up') AND occurred_at >= applications.applied_at) AS first_response_event_at,
       (SELECT MIN(received_at) FROM email_records WHERE proposed_job_id=jobs.id AND review_status='applied' AND category IN ('rejection','interview_invitation','assessment','decision_delayed','offer') AND received_at >= applications.applied_at) AS first_response_email_at,
@@ -599,7 +603,15 @@ export class JobDatabase {
   }
   cohortMissingApplicationDate() { return 0; }
   strategyCohorts(from?: string, to?: string, timeZone = 'UTC') { const rows = this.cohortApplications(from, to, timeZone).map(row => ({ id: row.id, appliedAt: row.applied_at, applicationDateEstimated: row.application_date_source !== 'applied_event', firstResponseEventAt: row.first_response_event_at, firstResponseEmailAt: row.first_response_email_at, firstHrEventAt: row.first_hr_event_at, firstHrEmailAt: row.first_hr_email_at, hasUndatedHrProgression: Boolean(row.has_undated_hr_progression) })); return calculateCohortAnalytics(rows, { asOf: new Date(), missingApplicationDate: this.cohortMissingApplicationDate() }); }
-  jobCounts() { return this.db.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN status='archived' THEN 1 ELSE 0 END) AS archived FROM jobs WHERE record_type='application'").get() as { total: number; archived: number | null }; }
+  jobCounts() {
+    return this.db.prepare(`SELECT COUNT(*) AS total,
+      SUM(CASE WHEN status='archived' THEN 1 ELSE 0 END) AS archived
+      FROM jobs
+      WHERE record_type='application'
+        AND (status IN ('sent','interview','result')
+          OR archive_reason IN ('email_exact','email_review')
+          OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('applied','hr_screening','interview','final_interview','follow_up','rejection_received')))`).get() as { total: number; archived: number | null };
+  }
   private insertEvent(jobId: string, type: JobEventType, occurredAt: string, note = '') { this.db.prepare('INSERT INTO job_events (id,job_id,type,occurred_at,note,created_at) VALUES (?,?,?,?,?,?)').run(crypto.randomUUID(), jobId, type, occurredAt, note, new Date().toISOString()); if (hiringStageEventSet.has(type)) this.db.prepare('UPDATE jobs SET last_activity_at=MAX(COALESCE(last_activity_at, created_at), ?) WHERE id=?').run(occurredAt, jobId); }
   appointments(jobId: string) { return this.db.prepare("SELECT * FROM interview_appointments WHERE job_id=? ORDER BY CASE status WHEN 'cancelled' THEN 1 ELSE 0 END, starts_at ASC").all(jobId) as InterviewAppointmentRow[]; }
   outreachApplicationLinks(recordId: string) { return this.db.prepare(`SELECT jobs.id,jobs.company,jobs.title,jobs.status,links.note,links.created_at FROM outreach_application_links AS links JOIN jobs ON jobs.id=links.application_job_id WHERE links.outreach_record_id=? ORDER BY links.created_at DESC`).all(recordId) as Array<Pick<JobRow, 'id' | 'company' | 'title' | 'status'> & { note: string; created_at: string }>; }
