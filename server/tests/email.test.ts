@@ -67,6 +67,18 @@ describe('email sync foundations', () => {
     expect(db.list({ inactive: 'only' })).toEqual([expect.objectContaining({ id: imported.jobId, status: 'sent', is_inactive: 1 })]);
     db.db.close();
   });
+  it('keeps a sent vacancy in application statistics after email rejection archives it', () => {
+    const db = new JobDatabase(':memory:'); const now = '2026-10-22T12:00:00.000Z';
+    const imported = db.import({ source: 'generic', sourceUrl: 'https://example.test/jobs/sent-email-rejection', title: 'Materials Engineer', company: 'Example', warnings: [], parseStatus: 'parsed', parserVersion: 'test' }, { html: '<main>Role</main>', text: 'Role', collectorVersion: 'test', capturedAt: now });
+    db.update(imported.jobId, { status: 'sent' });
+    const email = db.saveEmail({ uid_validity: 'sent-archive', imap_uid: 1, received_at: now, body_text: 'Unfortunately, we will not continue.', body_hash: 'sent-email-rejection', category: 'rejection', classification_json: '{}', proposed_job_id: imported.jobId, match_status: 'exact', review_status: 'pending_review', unresolved_reason: null, initial_import: 0 });
+    db.confirmEmail(email.id);
+    expect(db.get(imported.jobId)).toMatchObject({ status: 'archived', archive_reason: 'email_review', result_outcome: 'rejected' });
+    expect(db.applicationStats().reduce((sum, day) => sum + day.count, 0)).toBe(1);
+    expect(db.applicationEffectiveness()).toEqual([expect.objectContaining({ id: imported.jobId, result_outcome: 'rejected' })]);
+    expect(db.applicationSankey()).toEqual([expect.objectContaining({ id: imported.jobId, result_outcome: 'rejected' })]);
+    db.db.close();
+  });
   it('allows cancelling an applied email match even when it did not change the vacancy', () => {
     const db = new JobDatabase(':memory:'); const now = '2026-10-22T12:00:00.000Z';
     const imported = db.import({ source: 'generic', sourceUrl: 'https://example.test/jobs/confirmation', title: 'Process Engineer', company: 'Example', warnings: [], parseStatus: 'parsed', parserVersion: 'test' }, { html: '<main>Role</main>', text: 'Role', collectorVersion: 'test', capturedAt: now });
