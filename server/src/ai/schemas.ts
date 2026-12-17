@@ -56,11 +56,18 @@ const MatchListSchema = z.array(z.string().trim().min(1).max(600)).max(8).catch(
  */
 export const MatchMatrixSchema = z.object({
   classification: MatchClassificationSchema,
+  score: z.number().int().min(0).max(100).nullable().optional(),
   vacancy_summary: MatchTextSchema,
   fit_summary: MatchTextSchema,
   fit_reasons: MatchListSchema,
   concerns: MatchListSchema,
   recommendations: MatchListSchema,
+}).transform(result => {
+  if (result.classification === 'insufficient_data') return { ...result, score: null };
+  if (result.score == null) return result;
+  const classification: z.infer<typeof MatchClassificationSchema> =
+    result.score >= 70 ? 'strong' : result.score >= 40 ? 'potential' : 'weak';
+  return { ...result, classification };
 });
 export type MatchMatrix = z.infer<typeof MatchMatrixSchema>;
 export type MatchResult = MatchMatrix;
