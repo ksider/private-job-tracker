@@ -1764,7 +1764,17 @@ async function openJob(id: string, pushRoute = true) {
   resetPageScroll();
   requestAnimationFrame(resetPageScroll);
   const outreach = current.record_type === 'cold_outreach';
-  $('#archive-actions').classList.toggle('hidden', outreach || job.status === 'archived');
+  const archived = job.status === 'archived';
+  const emailArchive = archived && ['email_exact', 'email_review'].includes(job.archive_reason ?? '');
+  const reason = emailArchive ? 'rejection' : job.manual_archive_reason;
+  const actions = $('#archive-actions');
+  actions.classList.toggle('hidden', outreach);
+  actions.querySelector('legend')!.textContent = emailArchive ? 'Причина архива · из письма' : archived ? 'Причина архива' : 'В архив';
+  actions.querySelectorAll('button').forEach(button => {
+    button.disabled = archived && job.archive_reason !== 'manual';
+    if (archived) button.setAttribute('aria-pressed', String(button.value === reason));
+    else button.removeAttribute('aria-pressed');
+  });
   $('#archive').classList.toggle('hidden', !outreach || job.status === 'archived');
   $('#back').textContent = outreach ? '← К карточкам' : '← К вакансиям';
   $('#detail-source').textContent = outreach ? `Cold Outreach · Добавлено ${formatDate(current.created_at)}` : `${current.source} · ${current.parse_status} · Добавлено ${formatDate(current.created_at)}`;
@@ -2033,10 +2043,20 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#update').onclick = () => void update().catch(error => show(error.message, true)); $('#add-event').onclick = () => void addTimelineEvent().catch(error => show(error.message, true)); $('#add-note').onclick = () => void addNote().catch(error => show(error.message, true));
   const archiveActions = $('#archive-actions') as HTMLFieldSetElement;
   const archiveCurrent = async (reason?: Job['manual_archive_reason']) => {
-    if (!current || archiveActions.disabled) return;
+    if (!current || archiveActions.disabled || (current.status === 'archived' && current.manual_archive_reason === reason)) return;
     const id = current.id;
     archiveActions.disabled = true;
     try {
+      if (current.status === 'archived') {
+        const updated = await api(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ manual_archive_reason: reason }) }) as Job;
+        jobs = jobs.map(job => job.id === id ? { ...job, ...updated } : job);
+        if (current?.id === id) {
+          Object.assign(current, updated);
+          archiveActions.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.value === updated.manual_archive_reason)));
+          show('Причина архива сохранена.');
+        }
+        return;
+      }
       await setStatus(id, 'archived', reason);
       if (current?.id === id) $('#back').click();
     } catch (error) {

@@ -75,3 +75,7 @@
 .review-row-confirm:hover { background: #dbeafe; color: #1e40af; }
 .review-row-action:disabled { opacity: 0.4; cursor: wait; }
 .email-review-tooltip { position: fixed; z-index: 1000; max-width: min(17rem, calc(100vw - 1rem)); padding: 0.4rem 0.6rem; border-radius: 0.4rem; background: #111827; color: white; box-shadow: 0 4px 12px #0002; font-size: 0.75rem; line-height: 1.4; pointer-events: none; }
+#archive-actions button[aria-pressed="true"] { background: #475569; color: white; font-weight: 600; }
+#archive-actions button[value="rejection"][aria-pressed="true"] { background: #b91c1c; }
+#archive-actions button[value="duplicate"][aria-pressed="true"] { background: #6d28d9; }
+#archive-actions button:disabled { cursor: default; opacity: 1; }
