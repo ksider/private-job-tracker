@@ -807,7 +807,7 @@ async function deleteAiConnection(id: string) { if (!id || !confirm('Удали�
 async function deleteCurrentAiEntity() { const form = $('#ai-connection-form') as HTMLFormElement; const id = form.dataset.aiEntityId; if (!id) return; if (form.dataset.aiFormMode === 'provider') { const provider = aiProviderProfiles.find(item => item.id === id); if (!confirm(`Удалить провайдера «${provider?.display_name ?? ''}» и все его модели?`)) return; await api(`/api/ai/provider-profiles/${id}`, { method: 'DELETE' }); show('AI-провайдер удалён.'); } else { if (!confirm('Удалить эту AI-модель?')) return; await api(`/api/ai/models/${id}`, { method: 'DELETE' }); show('AI-модель удалена.'); } await loadAiSettings(); showAiList(); }
 async function uploadAiProfile() { const input = $('#ai-profile-file') as HTMLInputElement; const file = input.files?.[0]; if (!file) return; if (file.size > 1_000_000) { show('JSON-профиль не должен превышать 1 МБ.', true); input.value = ''; return; } input.disabled = true; try { const profile = JSON.parse(await file.text()) as unknown; await api('/api/ai/profile', { method: 'PUT', body: JSON.stringify(profile) }); await loadAiSettings(); show('Профиль сохранён локально. Следующий AI Match использует его.'); } catch (error) { show(error instanceof Error ? error.message : 'Не удалось загрузить профиль.', true); } finally { input.disabled = false; input.value = ''; } }
 async function analyzeMatch(id: string, connectionId?: string, trigger?: HTMLElement, consent = false): Promise<void> { if (trigger) { trigger.setAttribute('disabled', ''); trigger.textContent = 'Анализируем…'; } try { const response = await fetch(`/api/jobs/${id}/ai-match`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ connection_id: connectionId, consent }) }); const data = await response.json().catch(() => ({})); if (response.status === 412 && data.requires_consent) { if (confirm(data.error)) return analyzeMatch(id, connectionId, trigger, true); return; } if (!response.ok) throw new Error(data.error || 'AI analysis failed.'); const analysis = data.analysis as AiMatch; jobs = jobs.map(job => job.id === id ? { ...job, ai_match: analysis } : job); if (current?.id === id) { current.ai_match = analysis; renderDetailMatchTrigger(current); } if (matchSubject?.id === id) { matchSubject = { ...matchSubject, ai_match: analysis }; renderMatch(analysis); } render(); show('AI-анализ сохранён.'); } catch (error) { show(error instanceof Error ? error.message : 'AI analysis failed.', true); } finally { if (trigger && trigger.isConnected) { trigger.removeAttribute('disabled'); trigger.textContent = 'Запустить анализ'; } } }
-async function setStatus(id: string, status: Status) { const updated = await api(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }) as Job; jobs = (status === 'archived' || archiveMode) ? jobs.filter(job => job.id !== id) : jobs.map(job => job.id === id ? { ...job, ...updated } : job); render(); show(status === 'archived' ? 'Карточка перенесена в архив.' : `Этап изменён: ${recordStatusLabel(updated)}.`); }
+async function setStatus(id: string, status: Status, manual_archive_reason?: Job['manual_archive_reason']) { const updated = await api(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ status, manual_archive_reason }) }) as Job; jobs = (status === 'archived' || archiveMode) ? jobs.filter(job => job.id !== id) : jobs.map(job => job.id === id ? { ...job, ...updated } : job); render(); show(status === 'archived' ? 'Карточка перенесена в архив.' : `Этап изменён: ${recordStatusLabel(updated)}.`); }
 function renderDetailStageTrail(job: Job) {
   const currentIndex = job.status === 'archived' ? stages.length : stages.findIndex(stage => stage.status === job.status);
   const currentColors: Record<Exclude<Status, 'archived'>, string> = { saved: 'text-slate-900', sent: 'text-blue-800', interview: 'text-violet-800', result: 'text-emerald-800' };
@@ -1764,6 +1764,8 @@ async function openJob(id: string, pushRoute = true) {
   resetPageScroll();
   requestAnimationFrame(resetPageScroll);
   const outreach = current.record_type === 'cold_outreach';
+  $('#archive-actions').classList.toggle('hidden', outreach || job.status === 'archived');
+  $('#archive').classList.toggle('hidden', !outreach || job.status === 'archived');
   $('#back').textContent = outreach ? '← К карточкам' : '← К вакансиям';
   $('#detail-source').textContent = outreach ? `Cold Outreach · Добавлено ${formatDate(current.created_at)}` : `${current.source} · ${current.parse_status} · Добавлено ${formatDate(current.created_at)}`;
   $('#detail-title').textContent = recordTitle(current);
@@ -2029,7 +2031,24 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#event-add-toggle').onclick = () => { $('#event-form').classList.toggle('hidden'); };
   $('#back').onclick = () => void showJobsList(true).catch(error => show(error.message, true));
   $('#update').onclick = () => void update().catch(error => show(error.message, true)); $('#add-event').onclick = () => void addTimelineEvent().catch(error => show(error.message, true)); $('#add-note').onclick = () => void addNote().catch(error => show(error.message, true));
-  $('#archive').onclick = () => { if (current) void setStatus(current.id, 'archived').then(() => { $('#detail-view').classList.add('hidden'); $('#list-view').classList.remove('hidden'); }); };
+  const archiveActions = $('#archive-actions') as HTMLFieldSetElement;
+  const archiveCurrent = async (reason?: Job['manual_archive_reason']) => {
+    if (!current || archiveActions.disabled) return;
+    const id = current.id;
+    archiveActions.disabled = true;
+    try {
+      await setStatus(id, 'archived', reason);
+      if (current?.id === id) $('#back').click();
+    } catch (error) {
+      show(error instanceof Error ? error.message : 'Не удалось отправить в архив.', true);
+    } finally {
+      archiveActions.disabled = false;
+    }
+  };
+  archiveActions.querySelectorAll('button').forEach(button => {
+    button.onclick = () => void archiveCurrent(button.value as Job['manual_archive_reason']);
+  });
+  $('#archive').onclick = () => void archiveCurrent();
   $('#reparse').onclick = async () => { if (!current) return; const result = await api(`/api/jobs/${current.id}/reparse`, { method: 'POST' }) as { action: string }; show(`Повторный разбор: ${result.action}.`); await openJob(current.id, false); };
 });
 document.addEventListener('DOMContentLoaded', () => { const filter = $('#source-filter') as HTMLSelectElement; [['SuccessFactors', 'successfactors'], ['Workday', 'workday']].forEach(([label, value]) => filter.add(new Option(label, value))); });
