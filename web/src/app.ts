@@ -115,7 +115,7 @@ const ageDays = (job: Job) => Math.floor((Date.now() - new Date(job.last_event_a
 const daysLabel = (days: number) => { const remainder = days % 100; const last = days % 10; return remainder >= 11 && remainder <= 14 ? 'дней' : last === 1 ? 'день' : last >= 2 && last <= 4 ? 'дня' : 'дней'; };
 const inactiveToggleLabel = () => `Неактивные: без изменений более ${inactiveAfterDays} ${daysLabel(inactiveAfterDays)}`;
 const ageTone = (job: Job) => ageDays(job) >= 35 ? 'red' : ageDays(job) >= 16 ? 'yellow' : 'normal';
-const ageBadge = (job: Job) => { const days = ageDays(job); if (days < 16) return ''; const tone = ageTone(job); return `<span class="rounded px-2 py-1 text-xs font-medium ${tone === 'red' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800'}">${days} дн. без события</span>`; };
+const ageBadge = (job: Job) => { const days = ageDays(job); if (days < 16) return ''; const tone = ageTone(job); return `<span class="rounded px-2 py-1 text-xs font-medium ${tone === 'red' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800'}">${days} дн.</span>`; };
 type FreshnessTone = 'today' | 'days_1_5' | 'days_6_9' | 'days_10_15' | 'older';
 const stageDays = (job: Job) => { const today = new Date(); today.setHours(0, 0, 0, 0); const started = new Date(job.stage_started_at || job.created_at); started.setHours(0, 0, 0, 0); return Math.max(0, Math.round((today.getTime() - started.getTime()) / 86_400_000)); };
 const freshnessTone = (job: Job): FreshnessTone => { const days = stageDays(job); return days === 0 ? 'today' : days <= 5 ? 'days_1_5' : days <= 9 ? 'days_6_9' : days <= 15 ? 'days_10_15' : 'older'; };
