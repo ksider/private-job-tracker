@@ -115,3 +115,31 @@ describe('snapshot import', () => {
   it('permits CORS preflight only for Chrome extension origins', async () => { const app = make(); const allowed = await app.inject({ method: 'OPTIONS', url: '/api/snapshots/import', headers: { origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop' } }); const denied = await app.inject({ method: 'OPTIONS', url: '/api/snapshots/import', headers: { origin: 'https://example.test' } }); expect(allowed.statusCode).toBe(204); expect(allowed.headers['access-control-allow-origin']).toBe('chrome-extension://abcdefghijklmnopabcdefghijklmnop'); expect(allowed.headers['access-control-allow-headers']).toContain('x-client-request-id'); expect(denied.statusCode).toBe(403); });
   it('does not cache UI assets with stable development filenames', async () => { const response = await make().inject({ method: 'GET', url: '/assets/app.js' }); expect(response.statusCode).toBe(200); expect(response.headers['cache-control']).toBe('no-store'); });
 });
+
+it('groups country variants by ISO and traces archived and unknown spellings to the original cards', async () => {
+  const app = make();
+  const create = async (number: number, geo_country: string, geo_country_code: string | null) => {
+    const result = await app.inject({ method: 'POST', url: '/api/snapshots/import', headers: { authorization: 'Bearer token' },
+      payload: { ...snapshot, url: 'https://www.linkedin.com/jobs/view/' + number + '/' } });
+    const id = result.json().job_id;
+    const update = await app.inject({ method: 'PATCH', url: '/api/jobs/' + id,
+      payload: { status: 'sent', geo_country, geo_country_code, geo_city: null, location: 'Remote' } });
+    expect(update.statusCode).toBe(200);
+    return id;
+  };
+  const archived = await create(1000000001, 'Germnay', 'DE');
+  await app.inject({ method: 'PATCH', url: '/api/jobs/' + archived, payload: { status: 'archived' } });
+  const active = await create(1000000002, 'GERMANY', null);
+  const unknown = await create(1000000003, 'Germny', null);
+  const stats = (await app.inject({ method: 'GET', url: '/api/stats/effectiveness?country_jobs=1' })).json();
+  expect(stats.applications).toBe(3);
+  expect(stats.countries).toMatchObject([
+    { label: 'Germany', applications: 2, jobs: expect.arrayContaining([
+      expect.objectContaining({ id: archived, archived: true, geo_country: 'Germnay' }),
+      expect.objectContaining({ id: active, archived: false, geo_country: 'GERMANY' })
+    ]) },
+    { label: 'Не определено', applications: 1, jobs: [{ id: unknown, geo_country: 'Germny' }] }
+  ]);
+  const summary = (await app.inject({ method: 'GET', url: '/api/stats/effectiveness' })).json();
+  expect(summary.countries[0]).not.toHaveProperty('jobs');
+});
