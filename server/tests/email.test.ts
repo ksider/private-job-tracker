@@ -1,3 +1,5 @@
+import { EmailSyncService } from '../src/email/sync.js';
+import { EmailClassificationSchema } from '../src/email/schemas.js';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { JobDatabase } from '../src/db/database.js';
@@ -163,4 +165,44 @@ describe('email sync foundations', () => {
     expect(target.listProviders()).toEqual([expect.objectContaining({ id: firstModel.provider_id, enabled: false, api_key_configured: false, models: [expect.objectContaining({ model: 'model-a', enabled: false }), expect.objectContaining({ model: 'model-b', enabled: false })] })]);
     expect(target.functionRoute('generic_parse')).toMatchObject({ target_type: 'provider', provider_id: firstModel.provider_id, automatic_enabled: 1 });
   });
+});
+
+it('adds subsequent exact interview invitations in one thread and can undo just one round', async () => {
+  const db = new JobDatabase(':memory:');
+  db.saveFunctionRoute('email', { target_type: null, automatic_enabled: true });
+  const receivedAt = new Date().toISOString();
+  const { jobId } = db.import({ source: 'generic', sourceUrl: 'https://example.test/rounds', title: 'Engineer', company: 'Example', warnings: [], parseStatus: 'parsed', parserVersion: 'test' },
+    { html: '<main>Role</main>', text: 'Role', collectorVersion: 'test', capturedAt: receivedAt });
+  const date = (round: number) => new Date(Date.parse(receivedAt) + round * 86400000).toISOString();
+  let round = 1;
+  const router = { run: async () => ({ value: EmailClassificationSchema.parse({
+    category: 'interview_invitation', company: 'Example', jobTitle: round === 5 ? null : 'Engineer',
+    applicationId: null, evidenceQuote: null, explanation: 'Next interview',
+    interviewAppointment: { startsAt: round === 4 ? null : date(round), meetingUrl: 'https://meet.example.test/room' }
+  }) }) };
+  const service = new EmailSyncService(db, {} as never, router as never);
+  const invite = (uid: number, slot = uid, initialImport = false) => {
+    round = slot;
+    return service['processEmail']({
+      uidValidity: 'INBOX\u001f1', uid, receivedAt, body: 'Round ' + uid, bodySource: 'plain', initialImport,
+      settings: { ...db.imapSettings(), ai_consent_at: receivedAt, username: 'me@example.test' },
+      rfcMessageId: '<' + uid + '@example.test>', inReplyTo: uid === 1 ? null : '<1@example.test>', references: [],
+      subject: 'Interview', senderName: null, senderEmail: 'hr@example.test', recipients: [], direction: 'incoming'
+    });
+  };
+  const first = await invite(1);
+  expect(first.review_status).toBe('pending_review');
+  db.confirmInterviewInvitation(first.id, jobId, { stage: 'interview', starts_at: date(1), format: 'video', time_zone: null, meeting_url: null, note: '' });
+  const second = await invite(2);
+  const third = await invite(3);
+  expect(second).toMatchObject({ review_status: 'applied', review_action: 'interview', proposed_job_id: jobId });
+  expect(db.appointments(jobId).map(item => item.source_email_id)).toEqual([first.id, second.id, third.id]);
+  expect(db.appointments(jobId)[2]).toMatchObject({ starts_at: date(3), status: 'proposed', meeting_url: 'https://meet.example.test/room' });
+  for (const email of [await invite(4), await invite(5), await invite(6, 3), await invite(7, 7, true)]) {
+    expect(email.review_status).toBe('pending_review');
+  }
+  db.revertEmailEffect(second.id);
+  expect(await invite(2)).toMatchObject({ review_status: 'pending_review', unresolved_reason: 'reverted_action' });
+  expect(db.appointments(jobId).map(item => item.source_email_id)).toEqual([first.id, third.id]);
+  expect(db.get(jobId)?.status).toBe('interview');
 });
