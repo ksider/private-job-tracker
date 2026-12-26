@@ -140,7 +140,7 @@ export class EmailSyncService {
     }
     const reviewStatus = input.direction === 'outgoing' || category === 'other' ? 'ignored' : 'pending_review';
     let saved = this.db.saveEmail({ uid_validity: input.uidValidity, imap_uid: input.uid, received_at: input.receivedAt, body_text: input.body, body_source: input.bodySource, body_hash: crypto.createHash('sha256').update(input.body).digest('hex'), rfc_message_id: input.rfcMessageId, in_reply_to: input.inReplyTo, references_json: JSON.stringify(input.references), subject: input.subject, sender_name: input.senderName, sender_email: input.senderEmail, recipients_json: JSON.stringify(input.recipients), direction: input.direction, category, classification_json: classificationJson, proposed_job_id: proposedJobId, match_status: matchStatus, review_status: reviewStatus, unresolved_reason: unresolvedReason, initial_import: input.initialImport ? 1 : 0 });
-    if (saved.review_status !== 'applied' && this.db.outreachCandidatesForEmail(saved.id).some(candidate => candidate.match_status === 'probable')) {
+    if (saved.review_status !== 'applied' && !this.db.outreachRecordIdsForEmail(saved.id).length && this.db.outreachCandidatesForEmail(saved.id).some(candidate => candidate.match_status === 'probable')) {
       saved = this.db.classifyEmail(saved.id, { category: saved.category, classification_json: saved.classification_json, proposed_job_id: saved.proposed_job_id, match_status: saved.match_status, unresolved_reason: 'outreach_candidate', review_status: 'pending_review' })!;
     }
     if (saved.body_source !== 'missing' && settings.ai_consent_at && this.db.functionRoute('outreach_email')?.automatic_enabled && this.db.outreachRecordIdsForEmail(saved.id).length) {

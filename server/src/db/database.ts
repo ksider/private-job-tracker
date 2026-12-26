@@ -329,6 +329,7 @@ export class JobDatabase {
     const unthreaded = this.db.prepare('SELECT email_records.id,email_records.updated_at FROM email_records LEFT JOIN email_thread_messages ON email_thread_messages.email_id=email_records.id WHERE email_thread_messages.email_id IS NULL ORDER BY email_records.received_at,email_records.created_at').all() as Array<{ id: string; updated_at: string }>;
     const backfillThreads = this.db.transaction(() => { for (const email of unthreaded) this.resolveEmailThread(email.id, email.updated_at); });
     backfillThreads();
+    this.clearLinkedOutreachReviews();
     this.db.exec(`INSERT OR IGNORE INTO outreach_participants (record_id,email,name,first_seen_at,last_seen_at)
       SELECT id, LOWER(TRIM(outreach_contact_email)), outreach_contact_name, created_at, updated_at FROM jobs
       WHERE record_type='cold_outreach' AND TRIM(COALESCE(outreach_contact_email,''))<>''`);
@@ -942,8 +943,18 @@ export class JobDatabase {
     for (const key of keys) this.db.prepare('INSERT OR IGNORE INTO email_thread_keys (thread_id,kind,value,created_at) VALUES (?,?,?,?)').run(threadId, key.kind, key.value, now);
     this.db.prepare('UPDATE email_threads SET updated_at=? WHERE id=?').run(now, threadId);
     const conversation = this.conversationForThread(threadId);
-    if (conversation) { this.touchOutreachActivity(conversation.record_id, email.received_at, now); this.recordEmailParticipants(conversation.record_id, email.id); }
+    if (conversation) { this.clearLinkedOutreachReviews(threadId); this.touchOutreachActivity(conversation.record_id, email.received_at, now); this.recordEmailParticipants(conversation.record_id, email.id); }
     return threadId;
+  }
+  private clearLinkedOutreachReviews(threadId?: string) {
+    // Only confirmed thread membership supersedes pending vacancy review.
+    this.db.prepare(`UPDATE email_records SET review_status='ignored', review_action=NULL,
+      unresolved_reason='outreach_linked', updated_at=?
+      WHERE review_status='pending_review' AND id IN (
+        SELECT m.email_id FROM email_thread_messages m
+        JOIN outreach_conversation_threads c ON c.thread_id=m.thread_id
+        ${threadId ? 'WHERE m.thread_id=?' : ''}
+      )`).run(new Date().toISOString(), ...(threadId ? [threadId] : []));
   }
   private touchOutreachActivity(recordId: string, occurredAt: string, now = new Date().toISOString()) {
     this.db.prepare("UPDATE jobs SET last_activity_at=MAX(COALESCE(last_activity_at,created_at),?), updated_at=? WHERE id=? AND record_type='cold_outreach'").run(occurredAt, now, recordId);
@@ -1023,6 +1034,7 @@ export class JobDatabase {
     const now = new Date().toISOString();
     this.db.prepare(`INSERT INTO outreach_conversation_threads (record_id,thread_id,link_method,linked_at) VALUES (?,?,?,?)
       ON CONFLICT(thread_id) DO UPDATE SET link_method=excluded.link_method`).run(recordId, threadId, linkMethod, now);
+    this.clearLinkedOutreachReviews(threadId);
     const activity = this.db.prepare('SELECT MAX(email_records.received_at) AS received_at FROM email_records JOIN email_thread_messages ON email_thread_messages.email_id=email_records.id WHERE email_thread_messages.thread_id=?').get(threadId) as { received_at: string | null };
     if (activity.received_at) this.touchOutreachActivity(recordId, activity.received_at, now);
     const threadEmails = this.db.prepare('SELECT email_id FROM email_thread_messages WHERE thread_id=?').all(threadId) as Array<{ email_id: string }>;
@@ -1161,6 +1173,7 @@ export class JobDatabase {
   emailMailboxes(emailId: string) { return (this.db.prepare('SELECT mailbox FROM email_locations WHERE email_id=? ORDER BY mailbox COLLATE NOCASE').all(emailId) as Array<{ mailbox: string }>).map(row => row.mailbox); }
   email(id: string) { return this.db.prepare("SELECT email_records.*, jobs.title AS job_title, jobs.company AS job_company, CASE WHEN email_records.review_status='applied' THEN 1 ELSE 0 END AS reversible_effect FROM email_records LEFT JOIN jobs ON jobs.id=email_records.proposed_job_id WHERE email_records.id=?").get(id) as EmailRecordRow | undefined; }
   classifyEmail(id: string, input: Pick<EmailRecordRow, 'category' | 'classification_json' | 'proposed_job_id' | 'match_status' | 'unresolved_reason' | 'review_status'>) {
+    if (this.outreachRecordIdsForEmail(id).length) return this.email(id);
     this.db.prepare('UPDATE email_records SET category=?, classification_json=?, proposed_job_id=?, match_status=?, unresolved_reason=?, review_status=?, updated_at=? WHERE id=?').run(input.category, input.classification_json, input.proposed_job_id, input.match_status, input.unresolved_reason, input.review_status, new Date().toISOString(), id);
     return this.email(id);
   }
@@ -1250,7 +1263,7 @@ export class JobDatabase {
       if (!existing) this.createAppointment(jobId, { ...appointment, source_email_id: id, status: 'proposed' });
     }); transaction(); return this.email(id);
   }
-  autoApplyRejection(id: string) { const email = this.email(id); if (!email || email.initial_import || !['exact', 'probable'].includes(email.match_status ?? '') || email.category !== 'rejection' || !email.proposed_job_id) return undefined; return this.applyEmailEffect(email, email.proposed_job_id, true, 'rejection'); }
+  autoApplyRejection(id: string) { const email = this.email(id); if (!email || this.outreachRecordIdsForEmail(id).length || email.initial_import || !['exact', 'probable'].includes(email.match_status ?? '') || email.category !== 'rejection' || !email.proposed_job_id) return undefined; return this.applyEmailEffect(email, email.proposed_job_id, true, 'rejection'); }
   ignoreEmail(id: string) { const email = this.email(id); if (!email) return undefined; this.db.prepare("UPDATE email_records SET review_status='ignored', updated_at=? WHERE id=?").run(new Date().toISOString(), id); return this.email(id); }
   revertEmailEffect(id: string) {
     const email = this.email(id); if (!email || email.review_status !== 'applied') return undefined;
@@ -1318,6 +1331,7 @@ export class JobDatabase {
       insertRows('ai_provider_connections', models, 'ignore');
       insertRows('ai_function_routes', data.ai_function_routes ?? [], 'replace');
       insertRows('tags', data.tags); insertRows('jobs', data.jobs); insertRows('job_tags', data.job_tags); insertRows('snapshots', data.snapshots); insertRows('job_events', data.job_events); insertRows('outreach_application_links', data.outreach_application_links ?? []); insertRows('job_match_analyses', data.job_match_analyses); insertRows('ai_strategy_analyses', data.ai_strategy_analyses ?? []); insertRows('email_records', data.email_records); insertRows('email_locations', data.email_locations ?? []); this.db.exec(`INSERT OR IGNORE INTO email_locations (id,email_id,mailbox,uid_validity,imap_uid,first_seen_at,last_seen_at) SELECT lower(hex(randomblob(16))), id, CASE WHEN instr(uid_validity, char(31)) > 0 THEN substr(uid_validity, 1, instr(uid_validity, char(31)) - 1) ELSE '' END, uid_validity, imap_uid, created_at, updated_at FROM email_records`); insertRows('imap_mailbox_sync_state', data.imap_mailbox_sync_state ?? [], 'replace'); insertRows('email_threads', data.email_threads ?? []); insertRows('email_thread_keys', data.email_thread_keys ?? []); insertRows('email_thread_messages', data.email_thread_messages ?? []); insertRows('outreach_conversation_threads', data.outreach_conversation_threads ?? []); insertRows('outreach_merge_operations', data.outreach_merge_operations ?? []); insertRows('outreach_participants', data.outreach_participants ?? []); insertRows('outreach_email_analyses', data.outreach_email_analyses ?? []); this.db.exec(`INSERT OR IGNORE INTO outreach_participants (record_id,email,name,first_seen_at,last_seen_at) SELECT id, LOWER(TRIM(outreach_contact_email)), outreach_contact_name, created_at, updated_at FROM jobs WHERE record_type='cold_outreach' AND TRIM(COALESCE(outreach_contact_email,''))<>''`); const linkedEmails = this.db.prepare(`SELECT outreach_conversation_threads.record_id,email_records.id AS email_id FROM outreach_conversation_threads JOIN email_thread_messages ON email_thread_messages.thread_id=outreach_conversation_threads.thread_id JOIN email_records ON email_records.id=email_thread_messages.email_id`).all() as Array<{ record_id: string; email_id: string }>; for (const item of linkedEmails) this.recordEmailParticipants(item.record_id, item.email_id); insertRows('interview_appointments', data.interview_appointments ?? []); insertRows('email_effects', data.email_effects);
+      this.clearLinkedOutreachReviews();
     });
     transaction(); return { jobs: data.jobs.length, snapshots: data.snapshots.length, events: data.job_events.length, interviews: data.interview_appointments?.length ?? 0, tags: data.tags.length, emails: data.email_records.length };
   }

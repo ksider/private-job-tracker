@@ -207,7 +207,13 @@ describe('cold outreach data model', () => {
     db.confirmOutreachEmailLink(outreach.id, first.id);
     expect(db.email(first.id)).toMatchObject({ review_status: 'ignored', unresolved_reason: 'outreach_linked' });
     expect(db.email(second.id)).toMatchObject({ review_status: 'ignored', unresolved_reason: 'outreach_linked' });
+    const reply = db.saveEmail({ ...base, uid_validity: 'Inbox', imap_uid: 3, received_at: '2026-10-23T06:52:06.000Z',
+      rfc_message_id: '<late@example.test>', in_reply_to: '<thread-second@example.test>', unresolved_reason: 'no_job_found' });
+    expect(reply).toMatchObject({ review_status: 'ignored', unresolved_reason: 'outreach_linked' });
+    expect(db.classifyEmail(reply.id, base)?.review_status).toBe('ignored');
+    expect(db.reviewEmails()).toHaveLength(0);
     db.unlinkEmailFromOutreach(second.id);
+    expect(db.email(reply.id)).toMatchObject({ review_status: 'pending_review', unresolved_reason: 'outreach_unlinked' });
     expect(db.email(first.id)).toMatchObject({ review_status: 'pending_review', unresolved_reason: 'outreach_unlinked' });
     expect(db.email(second.id)).toMatchObject({ review_status: 'pending_review', unresolved_reason: 'outreach_unlinked' });
     expect(db.threadsForOutreach(outreach.id)).toEqual([]);
