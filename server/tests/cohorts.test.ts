@@ -55,6 +55,9 @@ describe('cohort conversion analytics', () => {
     db.saveEmail({ uid_validity: 'test', imap_uid: 2, received_at: '2026-10-07T00:00:00.000Z', body_text: 'Rejection', body_hash: 'rejection', category: 'rejection', classification_json: '{}', proposed_job_id: second.jobId, match_status: 'exact', review_status: 'applied', unresolved_reason: null, initial_import: 0 });
     db.saveEmail({ uid_validity: 'test', imap_uid: 3, received_at: '2026-10-02T00:00:00.000Z', body_text: 'Thank you', body_hash: 'confirmation', category: 'application_confirmation', classification_json: '{}', proposed_job_id: confirmationOnly.jobId, match_status: 'exact', review_status: 'applied', unresolved_reason: null, initial_import: 0 });
 
+    const submitted = () => db.applicationStats('2026-10-01', '2026-10-01');
+    expect(submitted()).toEqual([{ day: '2026-10-01', count: 3, pending: 1, rejected: 1, interviews: 1 }]);
+    expect(db.applicationStats('2026-10-02', '2026-10-07')).toEqual([]);
     const effectiveness = db.applicationEffectiveness().sort((left, right) => left.id.localeCompare(right.id));
     const responseDays = effectiveness.flatMap(row => row.response_at ? [(Date.parse(row.response_at) - Date.parse(row.applied_at)) / 86_400_000] : []);
     const cohorts = calculateCohortAnalytics(db.cohortApplications().map(row => ({ id: row.id, appliedAt: row.applied_at, firstResponseEventAt: row.first_response_event_at, firstResponseEmailAt: row.first_response_email_at, firstHrEventAt: row.first_hr_event_at, firstHrEmailAt: row.first_hr_email_at, hasUndatedHrProgression: Boolean(row.has_undated_hr_progression) })), { asOf, missingApplicationDate: 0 });
@@ -66,6 +69,8 @@ describe('cohort conversion analytics', () => {
     ]));
     expect(calculateResponseTimeStatistics(responseDays)).toEqual({ observations: 2, averageDays: 4, medianDays: 4 });
     expect(cohorts.quality).toMatchObject({ confirmedResponses: 2, responseTimeObservations: 2, medianResponseDays: 4 });
+    db.addEvent(first.jobId, { type: 'rejection_received', occurred_at: '2026-10-10T00:00:00.000Z', note: '' });
+    expect(submitted()).toEqual([{ day: '2026-10-01', count: 3, pending: 1, rejected: 1, interviews: 1 }]);
     db.db.close();
   });
   it('treats a confirmed interview invitation email as both a response and HR+', () => {

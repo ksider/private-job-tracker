@@ -489,7 +489,7 @@ export class JobDatabase {
     END AS stage_started_at
     FROM jobs WHERE id=?`).get(id) as JobRow | undefined; }
   events(id: string) { return this.db.prepare('SELECT * FROM job_events WHERE job_id=? ORDER BY occurred_at DESC, created_at DESC').all(id) as JobEventRow[]; }
-  private applicationDates() { return this.db.prepare(`WITH applications AS (
+  private readonly applicationDatesSql = `WITH applications AS (
     SELECT job_events.job_id, MIN(job_events.occurred_at) AS applied_at FROM job_events JOIN jobs ON jobs.id=job_events.job_id WHERE job_events.type='applied' AND jobs.record_type='application' GROUP BY job_events.job_id
     UNION ALL
     SELECT jobs.id, jobs.created_at FROM jobs
@@ -497,16 +497,37 @@ export class JobDatabase {
       AND (jobs.status IN ('sent','interview','result')
         OR EXISTS (SELECT 1 FROM job_events WHERE job_id=jobs.id AND type IN ('applied','hr_screening','interview','final_interview','follow_up','rejection_received'))
         OR jobs.archive_reason IN ('email_exact','email_review'))
-  ) SELECT job_id, applied_at FROM applications ORDER BY applied_at`).all() as Array<{ job_id: string; applied_at: string }>; }
-  firstApplicationDay(timeZone = 'UTC') { const first = this.applicationDates()[0]; return first ? dayInTimeZone(first.applied_at, timeZone) : null; }
+  )`;
+  firstApplicationDay(timeZone = 'UTC') {
+    const { first } = this.db.prepare(`${this.applicationDatesSql} SELECT MIN(applied_at) AS first FROM applications`).get() as { first: string | null };
+    return first ? dayInTimeZone(first, timeZone) : null;
+  }
   applicationStats(from?: string, to?: string, timeZone = 'UTC') {
-    const counts = new Map<string, number>();
-    for (const application of this.applicationDates()) {
-      const day = dayInTimeZone(application.applied_at, timeZone);
-      if (from && to && (day < from || day > to)) continue;
-      counts.set(day, (counts.get(day) ?? 0) + 1);
+    const range = from && to ? utcRangeForLocalDays(from, to, timeZone) : null;
+    // Only constrain submission dates. A later rejection never erases an interview.
+    const rows = this.db.prepare(`${this.applicationDatesSql}
+      SELECT a.applied_at, CASE
+        WHEN j.status='interview' OR j.result_outcome='offer'
+          OR EXISTS (SELECT 1 FROM job_events WHERE job_id=j.id AND occurred_at >= a.applied_at AND type IN ('hr_screening','interview','final_interview','follow_up'))
+          OR EXISTS (SELECT 1 FROM email_records WHERE proposed_job_id=j.id AND received_at >= a.applied_at AND review_status='applied' AND category IN ('interview_invitation','offer'))
+          THEN 'interviews'
+        WHEN j.result_outcome='rejected'
+          OR EXISTS (SELECT 1 FROM job_events WHERE job_id=j.id AND occurred_at >= a.applied_at AND type='rejection_received')
+          OR EXISTS (SELECT 1 FROM email_records WHERE proposed_job_id=j.id AND received_at >= a.applied_at AND review_status='applied' AND category='rejection')
+          THEN 'rejected'
+        ELSE 'pending' END AS segment
+      FROM applications a JOIN jobs j ON j.id=a.job_id
+      ${range ? 'WHERE a.applied_at >= ? AND a.applied_at < ?' : ''}`)
+      .all(...(range ? [range.start, range.end] : [])) as Array<{ applied_at: string; segment: 'interviews' | 'rejected' | 'pending' }>;
+    const counts = new Map<string, { day: string; count: number; pending: number; rejected: number; interviews: number }>();
+    for (const row of rows) {
+      const day = dayInTimeZone(row.applied_at, timeZone);
+      const entry = counts.get(day) ?? { day, count: 0, pending: 0, rejected: 0, interviews: 0 };
+      entry.count++;
+      entry[row.segment]++;
+      counts.set(day, entry);
     }
-    return [...counts.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([day, count]) => ({ day, count }));
+    return [...counts.values()].sort((a, b) => a.day.localeCompare(b.day));
   }
   applicationEffectiveness(from?: string, to?: string, timeZone = 'UTC') {
     const values: string[] = []; const where: string[] = [];
