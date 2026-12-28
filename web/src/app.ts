@@ -1407,6 +1407,49 @@ function effectivenessTable(title: string, caption: string, groups: Effectivenes
 function renderEffectivenessStats(stats: EffectivenessStats) { const target = $('#effectiveness-stats-results'); if (!stats.applications) { target.innerHTML = '<div class="mt-6 border-t border-gray-200 pt-5"><h3 class="font-semibold text-gray-900">Что работает</h3><p class="mt-1 text-sm text-gray-500">Появится после первой отправленной заявки.</p></div>'; return; } const average = stats.average_response_days === null ? '—' : `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(stats.average_response_days)} дн.`; target.innerHTML = `<div class="mt-6 border-t border-gray-200 pt-5"><div><h3 class="font-semibold text-gray-900">Что работает</h3><p class="mt-1 text-sm text-gray-500">Только фактические этапы: HR+ — был хотя бы HR-screening, интервью или follow-up. Группы с менее чем 3 откликами не стоит считать закономерностью.</p></div><div class="mt-4 grid grid-cols-2 divide-x divide-y divide-gray-200 overflow-hidden rounded-lg border border-gray-200 bg-gray-50 sm:grid-cols-5 sm:divide-y-0"><div class="px-3 py-2"><p class="text-xs text-gray-500">Отклики</p><p class="mt-0.5 text-lg font-semibold text-gray-900">${stats.applications}</p></div><div class="px-3 py-2"><p class="text-xs text-gray-500">HR+</p><p class="mt-0.5 text-lg font-semibold text-gray-900">${rate(stats.progressed, stats.applications)}</p></div><div class="px-3 py-2"><p class="text-xs text-gray-500">Офферы</p><p class="mt-0.5 text-lg font-semibold text-gray-900">${stats.offers}</p></div><div class="px-3 py-2"><p class="text-xs text-gray-500">Отказы</p><p class="mt-0.5 text-lg font-semibold text-gray-900">${stats.rejected}</p></div><div class="px-3 py-2"><p class="text-xs text-gray-500">Ср. ответ</p><p class="mt-0.5 text-lg font-semibold text-gray-900">${average}</p></div></div><div class="mt-4 grid gap-4 lg:grid-cols-2">${effectivenessTable('По источникам', 'Где заявки чаще доходят до разговора.', stats.sources, sourceLabel)}${effectivenessTable('По тегам', 'Какие направления дают лучшую отдачу.', stats.tags)}</div>${stats.countries.length ? `<div class="mt-4">${effectivenessTable('По странам', 'Раскройте страну, чтобы увидеть вакансии и исходные названия. Включены отклики из архива.', stats.countries, undefined, true)}</div>` : ''}${stats.ai_match.some(group => group.label !== 'not_analyzed') ? `<div class="mt-4">${effectivenessTable('Проверка AI Match', 'Сопоставляет оценку модели с реальным продвижением; это наблюдение, а не обучение модели.', stats.ai_match, aiMatchLabel)}</div>` : ''}</div>`;
   bindCountrySort(target, stats.countries);
 }
+function weekdayStats(days: ApplicationDay[]) {
+  const groups = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье']
+    .map(name => ({ name, count: 0, replies: 0, interviews: 0 }));
+  for (const day of days) {
+    const group = groups[(dateFromKey(day.day).getUTCDay() + 6) % 7];
+    group.count += day.count;
+    group.replies += day.rejected + day.interviews;
+    group.interviews += day.interviews;
+  }
+  const eligible = groups.filter(group => group.count > 0);
+  type Metric = 'interviews' | 'replies';
+  const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 2 });
+  function minimum(metric: Metric) {
+    if (eligible.length < 2) return { names: new Set<string>(), text: 'Недостаточно дней для сравнения' };
+    const min = Math.min(...eligible.map(group => group[metric] / group.count));
+    const lowest = eligible.filter(group => group[metric] / group.count === min);
+    if (lowest.length === eligible.length) return { names: new Set<string>(), text: `Одинаково во все дни · ${percent.format(min)}` };
+    const names = new Set(lowest.map(group => group.name));
+    return { names, text: `${[...names].join(', ')} · ${percent.format(min)}` };
+  }
+  const interviews = minimum('interviews');
+  const replies = minimum('replies');
+  const cell = (value: number, count: number, low: boolean) =>
+    `<td class="px-2 py-1.5 text-right ${low ? 'bg-amber-50 font-semibold text-amber-900' : ''}">${count
+      ? `<span class="block text-xs text-gray-500 sm:mr-2 sm:inline">${value} из ${count}</span>${percent.format(value / count)}`
+      : '—'}</td>`;
+  return `<section class="mt-5 border-t border-gray-200 pt-4">
+    <h3 class="text-base font-semibold text-gray-900">Эффективность по дням недели</h3>
+    <div class="my-3 grid gap-2 text-sm sm:grid-cols-2">
+      <div class="rounded-lg bg-gray-50 px-3 py-2"><p class="text-xs text-gray-500">Самая низкая доля интервью</p><strong>${interviews.text}</strong></div>
+      <div class="rounded-lg bg-gray-50 px-3 py-2"><p class="text-xs text-gray-500">Самая низкая доля ответов</p><strong>${replies.text}</strong></div>
+    </div>
+    <table class="w-full text-right text-xs tabular-nums text-gray-700 sm:text-sm">
+      <thead class="text-gray-500"><tr><th class="p-2 text-left">День подачи</th><th class="p-2">Заявки</th><th class="p-2">Ответы</th><th class="p-2">Интервью</th></tr></thead>
+      <tbody class="divide-y divide-gray-100">${groups.map(({ name, count, replies: answered, interviews: reached }, index) =>
+        `<tr><th scope="row" class="px-2 text-left font-medium ${index >= 5 ? 'text-red-700' : ''}"><span class="hidden sm:inline">${name}</span><span class="sm:hidden">${['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][index]}</span></th>
+          <td class="px-2">${count}</td>${cell(answered, count, replies.names.has(name))}${cell(reached, count, interviews.names.has(name))}</tr>`).join('')}
+      </tbody>
+    </table>
+    <p class="mt-2 text-xs text-gray-500">Доли рассчитаны от всех заявок за выбранный период по дню подачи. В ответы входят отказы и интервью, включая HR-скрининг и приглашения. По свежим заявкам ответы ещё могут прийти. При малом числе заявок сравнение ненадёжно.</p>
+  </section>`;
+}
+
 function applicationUnitControls() {
   return `<div class="inline-flex rounded-lg border border-gray-300 p-0.5" role="group" aria-label="Единицы измерения">
         ${['Количество', 'Проценты'].map(label => `<button type="button" data-chart-unit disabled class="rounded-md px-2.5 py-1 text-sm font-medium text-gray-700 aria-pressed:bg-blue-700 aria-pressed:text-white">${label}</button>`).join('')}
@@ -1451,7 +1494,8 @@ async function loadApplicationStats(scale = applicationStatsScale()) {
         <div id="application-chart" class="h-48" role="img" aria-label="Отклики по дате подачи"></div>
         <div class="flex divide-x divide-white overflow-hidden rounded-md text-xs font-semibold leading-7" style="margin:4px ${right}px 0 ${left}px">${strip}</div>
       </div>
-    </div>`;
+    </div>
+    ${weekdayStats(days)}`;
   const viewport = $('#application-chart-scroll');
   viewport.scrollLeft = viewport.scrollWidth;
   const chart = echarts.init($('#application-chart'), undefined, { renderer: 'svg' });
