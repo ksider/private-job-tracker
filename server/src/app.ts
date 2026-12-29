@@ -1,3 +1,4 @@
+import { registerVisaRoutes } from './visas/routes.js';
 import path from 'node:path'; import { fileURLToPath } from 'node:url'; import { createHash } from 'node:crypto'; import { load } from 'cheerio';
 import Fastify from 'fastify'; import fastifyStatic from '@fastify/static';
 import { z } from 'zod';
@@ -558,6 +559,8 @@ export function buildApp(config: AppConfig) {
   app.get('/', webApp);
   app.get('/settings', webApp);
   app.get('/stats', webApp);
+  app.get('/visas', webApp);
+  registerVisaRoutes(app, db.db);
   app.get('/jobs/:id', webApp);
   app.addHook('onClose', async () => { emailScheduler.stop(); backupScheduler.stop(); });
   return Object.assign(app, { emailScheduler, backupScheduler });

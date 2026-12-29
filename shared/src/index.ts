@@ -93,3 +93,18 @@ export const TagPatchSchema = TagCreateSchema.partial().refine(value => Object.k
 export const JobTagsSchema = z.object({ tag_ids: z.array(z.string().uuid()).max(20) });
 export type TagCreate = z.infer<typeof TagCreateSchema>;
 export type TagPatch = z.infer<typeof TagPatchSchema>;
+
+export const VisaEditSchema = z.object({
+  revision: z.number().int().positive(),
+  checked_on: z.string().date(),
+  requirements: z.string().trim().min(1).max(8000),
+  timing: z.string().trim().min(1).max(4000),
+  sources: z.array(z.string().trim().url().regex(/^https:\/\//i).max(4096)).min(1).max(30),
+  difficulty: z.enum(['low', 'medium', 'high']).nullable(),
+  reason: z.string().trim().max(1000)
+}).strict().refine(rule => !rule.difficulty || rule.reason, { message: 'Объясните оценку сложности' });
+
+export type VisaRule = z.infer<typeof VisaEditSchema> & { country_code: string; country: string };
+
+export type VisaHighlights = [value: string, context: string][];
+export type VisaView = VisaRule & { salary: VisaHighlights; processing: VisaHighlights };
